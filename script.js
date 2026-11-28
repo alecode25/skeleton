@@ -64,10 +64,13 @@ const KP = {
     L_ANKLE:   15,  R_ANKLE:   16,
 };
 
-// Soglie di confidenza per uso dei punti
-const C_CORE = 0.22;   // spalle / anche: struttura del tronco
-const C_LIMB = 0.28;   // ginocchia, caviglie, gomiti, polsi
-const C_HEAD = 0.25;   // orecchie / naso
+// Soglie di confidenza per uso dei punti.
+// Alzate: un keypoint incerto usato in un angolo produce un falso allarme più
+// spesso di quanto un keypoint vero scartato ne faccia perdere uno reale.
+// Preferiamo tacere piuttosto che giudicare su un punto dubbio.
+const C_CORE = 0.32;   // spalle / anche: struttura del tronco
+const C_LIMB = 0.40;   // ginocchia, caviglie, gomiti, polsi
+const C_HEAD = 0.35;   // orecchie / naso
 
 // ── Colori per articolazione ──────────────────────────────────────────────────
 const JOINT_COL = [
@@ -249,8 +252,12 @@ let   lastFrameAt  = 0;
 let   missingFrames = 0;
 const MAX_MISSING  = 10;
 const SCORE_ALPHA  = 0.45;     // smoothing della confidenza (per-frame)
-const MAX_JUMP     = 0.55;     // salto massimo plausibile: 0.55 tronchi / 100 ms
-const MAX_REJECT   = 4;        // dopo N reject consecutivi accetta (recupero teleport)
+// Rigetto più severo: un salto implausibile quasi sempre è limb-swap/flicker,
+// non movimento reale. Scartarne di più costa qualche frame di ritardo su un
+// movimento rapido genuino, ma elimina i picchi d'angolo fantasma che il
+// vecchio rigetto (0.55, 4) lasciava passare come "vero" scostamento.
+const MAX_JUMP     = 0.35;     // salto massimo plausibile: 0.35 tronchi / 100 ms
+const MAX_REJECT   = 7;        // dopo N reject consecutivi accetta (recupero teleport)
 
 let scaleRef = 0;              // lunghezza tronco in px, smussata
 
@@ -320,11 +327,11 @@ function trackKeypoints(raw, now) {
 //  scartava la persona come non valida.
 function isValidPerson(kps, frameH) {
     if (!kps || kps.length < 17) return false;
-    if (kps.filter(kp => kp.score > 0.25).length < 5) return false;
-    const sh = midW(kps[KP.L_SHOULDER], kps[KP.R_SHOULDER], 0.18);
-    const hp = midW(kps[KP.L_HIP],      kps[KP.R_HIP],      0.18);
+    if (kps.filter(kp => kp.score > 0.32).length < 7) return false;
+    const sh = midW(kps[KP.L_SHOULDER], kps[KP.R_SHOULDER], 0.28);
+    const hp = midW(kps[KP.L_HIP],      kps[KP.R_HIP],      0.28);
     if (!sh || !hp) return false;
-    return dist(sh, hp) > frameH * 0.07;
+    return dist(sh, hp) > frameH * 0.10;
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -427,9 +434,14 @@ function detectFacing(lm, sh) {
 // ══════════════════════════════════════════════════════════════════════════════
 //  Smoothing metriche + classificazione con isteresi
 // ══════════════════════════════════════════════════════════════════════════════
-const METRIC_TAU   = 0.12;   // s — costante di tempo (indipendente dagli fps)
-const STATUS_WINDOW = 12;
-const GRADE_HYST   = 0.12;   // ±12% attorno alla soglia prima di cambiare stato
+// Costanti alzate rispetto alla versione precedente: più smoothing e più
+// isteresi significano reagire più lentamente a una deviazione vera, ma
+// anche non scambiare per difetto un rumore/jitter passeggero. Precisione
+// sui giudizi emessi, anche a costo di non segnalare scostamenti brevi o
+// borderline.
+const METRIC_TAU   = 0.22;   // s — costante di tempo (indipendente dagli fps)
+const STATUS_WINDOW = 20;
+const GRADE_HYST   = 0.20;   // ±20% attorno alla soglia prima di cambiare stato
 
 const _sm     = {};
 const _grades = {};
@@ -446,7 +458,7 @@ function smv(key, val) {
 // Margine di isteresi ASSOLUTO, ricavato dalla distanza fra le due soglie.
 // Un margine percentuale non funziona su metriche vicine a 180° (un angolo di
 // allineamento "buono ≥ 168°" non potrebbe mai superare 168 × 1.12).
-const hystMargin = (w, b) => Math.max(0.3, Math.abs(b - w) * GRADE_HYST * 1.8);
+const hystMargin = (w, b) => Math.max(0.6, Math.abs(b - w) * GRADE_HYST * 1.8);
 
 // Valori bassi = buoni
 function gradeLow(key, v, w, b) {
@@ -482,8 +494,10 @@ function stableStatus(raw) {
     const n    = _statusHist.length;
     const bad  = _statusHist.filter(s => s === 'bad').length;
     const good = _statusHist.filter(s => s === 'good').length;
-    if (bad  / n >= 0.50) return 'bad';
-    if (good / n >= 0.60) return 'good';
+    // 'bad' richiede ora una netta maggioranza della finestra (non la metà):
+    // un giudizio severo deve essere sostenuto nel tempo, non un picco isolato.
+    if (bad  / n >= 0.70) return 'bad';
+    if (good / n >= 0.55) return 'good';
     return 'warning';
 }
 
@@ -596,7 +610,7 @@ function analyzePosture(lm, view, frameH) {
     const confAvg = need.reduce((s, i) => s + sc(lm[i]), 0) / need.length;
     res.score = Math.round(clamp(smv('conf', confAvg * 100) ?? 0, 0, 100));
 
-    if (Math.min(sh.score, hp.score) < 0.18) return res;
+    if (Math.min(sh.score, hp.score) < 0.30) return res;
     res.visible = true;
 
     const torso = spine.torso;
