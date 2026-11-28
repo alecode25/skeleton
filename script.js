@@ -96,14 +96,7 @@ const JOINT_COL = [
 const KEY_JOINTS = new Set([5, 6, 11, 12, 13, 14]);
 
 const CONNECTIONS = [
-    // Faccia
-    { a:3,  b:1,  col:'rgba(255,107,107,0.50)', w:1.2 },
-    { a:1,  b:0,  col:'rgba(255,107,107,0.50)', w:1.2 },
-    { a:0,  b:2,  col:'rgba(255,107,107,0.50)', w:1.2 },
-    { a:2,  b:4,  col:'rgba(255,107,107,0.50)', w:1.2 },
-    // Collo (orecchie → spalle)
-    { a:3,  b:5,  col:'rgba(255,159,67,0.55)',  w:1.8 },
-    { a:4,  b:6,  col:'rgba(255,159,67,0.55)',  w:1.8 },
+    // Niente faccia/collo: testa e collo non vengono disegnati né tracciati.
     // Barra spalle
     { a:5,  b:6,  col:'rgba(0,229,255,0.85)',   w:2.8 },
     // Braccio sinistro
@@ -131,26 +124,26 @@ const CONNECTIONS = [
 const EXERCISES = {
     inpiedi: {
         name: 'IN PIEDI', needLegs: false, needProfile: false,
-        fr: { leanW: 3.5, leanB: 7,  shW: 2.5, shB: 5, hipW: 2.5, hipB: 5, earW: 3, earB: 6 },
-        pr: { flexW: 7,   flexB: 14, cvaW: 52, cvaB: 46 },
+        fr: { leanW: 3.5, leanB: 7,  shW: 2.5, shB: 5, hipW: 2.5, hipB: 5 },
+        pr: { flexW: 7,   flexB: 14 },
     },
     seduto: {
         name: 'SEDUTO', needLegs: false, needProfile: true,
-        fr: { leanW: 4.5, leanB: 9,  shW: 3,   shB: 6,   hipW: 4, hipB: 8, earW: 4, earB: 7.5 },
-        pr: { flexW: 11,  flexB: 20, cvaW: 50, cvaB: 44 },
+        fr: { leanW: 4.5, leanB: 9,  shW: 3,   shB: 6,   hipW: 4, hipB: 8 },
+        pr: { flexW: 11,  flexB: 20 },
     },
     squat: {
         name: 'SQUAT', needLegs: true, needProfile: true,
-        fr: { leanW: 5,  leanB: 10, shW: 4,  shB: 8,  hipW: 4,  hipB: 9,  earW: 6,   earB: 12,
+        fr: { leanW: 5,  leanB: 10, shW: 4,  shB: 8,  hipW: 4,  hipB: 9,
               valgusW: 0.80, valgusB: 0.65 },
-        pr: { flexW: 35, flexB: 55, cvaW: 48, cvaB: 42,
+        pr: { flexW: 35, flexB: 55,
               kneeStraight: 135, shinMin: 8, depthW: 0, depthB: -12,
               rep: { joint: 'knee', down: 125, up: 155, minDepth: 110 } },
     },
     pushup: {
         name: 'PUSH-UP', needLegs: true, needProfile: true,
-        fr: { leanW: 5, leanB: 10, shW: 4, shB: 8, hipW: 4, hipB: 9, earW: 8, earB: 15 },
-        pr: { horizontal: true, sagW: 7, sagB: 14, wristW: 12, wristB: 22, cvaW: 46, cvaB: 40,
+        fr: { leanW: 5, leanB: 10, shW: 4, shB: 8, hipW: 4, hipB: 9 },
+        pr: { horizontal: true, sagW: 7, sagB: 14, wristW: 12, wristB: 22,
               rep: { joint: 'elbow', down: 130, up: 155, minDepth: 115 } },
     },
 };
@@ -518,18 +511,13 @@ function resetSmoothState() {
 // ══════════════════════════════════════════════════════════════════════════════
 //  Modello della colonna
 //
-//  MoveNet non ha keypoint vertebrali: il "mezza-colonna" disegnato prima era
-//  il punto medio spalle-anche, quindi per costruzione sempre allineato — zero
-//  informazione.
-//
-//  Qui la curvatura è una quantità MISURATA: lo scostamento di C7 dalla corda
-//  bacino→testa. Due output:
-//   · alignAngle = angolo bacino-C7-testa (180° = colonna in asse). Scende
-//     quando la catena si incurva (slouch, dorso chiuso, testa avanti).
-//   · bendVec    = vettore di scostamento in px, usato per disegnare la
-//     colonna come curva reale invece che come bastone rigido.
+//  Testa e collo non fanno parte del modello: nessun keypoint di testa è letto
+//  qui. La colonna è il segmento retto bacino→C7, ricavato solo da spalle e
+//  anche — le stesse linee già disegnate dallo skeleton. L'angolo di
+//  inclinazione mostrato in UI (trunkLean/trunkFlex) è quello tra questo
+//  segmento e la verticale, quindi dipende solo da punti del tronco.
 // ══════════════════════════════════════════════════════════════════════════════
-function buildSpine(lm, view) {
+function buildSpine(lm) {
     const sh = midW(lm[KP.L_SHOULDER], lm[KP.R_SHOULDER]);
     const hp = midW(lm[KP.L_HIP],      lm[KP.R_HIP]);
     if (!sh || !hp) return null;
@@ -542,34 +530,7 @@ function buildSpine(lm, view) {
     // C7: anatomicamente sopra la linea delle articolazioni delle spalle
     const c7 = { x: sh.x + ax * torso * 0.07, y: sh.y + ay * torso * 0.07, score: sh.score };
 
-    // Riferimento testa: orecchio vicino in profilo, media orecchie in frontale
-    let head = null;
-    if (view === 'profile') {
-        const near = nearSide(lm) === 'L' ? lm[KP.L_EAR] : lm[KP.R_EAR];
-        const far  = nearSide(lm) === 'L' ? lm[KP.R_EAR] : lm[KP.L_EAR];
-        head = okp(near, C_HEAD) ? near : (okp(far, C_HEAD) ? far : null);
-    } else {
-        head = midW(lm[KP.L_EAR], lm[KP.R_EAR], C_HEAD);
-    }
-    if (!head && okp(lm[KP.NOSE], C_HEAD)) head = lm[KP.NOSE];
-
-    // Scostamento di C7 dalla corda bacino→testa, come VETTORE (px): niente
-    // ambiguità di segno, ed è direttamente il vettore di curvatura da disegnare.
-    let bendVec = { x: 0, y: 0 };
-    let bendPct = null, alignAngle = null;
-    if (head) {
-        const L = dist(hp, head);
-        if (L > 1) {
-            const ux = (head.x - hp.x) / L, uy = (head.y - hp.y) / L;
-            const vx = c7.x - hp.x,         vy = c7.y - hp.y;
-            const t  = vx * ux + vy * uy;
-            bendVec  = { x: vx - t * ux, y: vy - t * uy };
-            bendPct  = (Math.hypot(bendVec.x, bendVec.y) / torso) * 100;
-            alignAngle = angle3(hp, c7, head);   // 180° = bacino-dorso-testa in asse
-        }
-    }
-
-    return { sh, hp, c7, head, torso, ax, ay, bendVec, bendPct, alignAngle };
+    return { sh, hp, c7, torso, ax, ay };
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -581,8 +542,7 @@ function analyzePosture(lm, view, frameH) {
     const res = {
         visible: false, view, facing: _facing,
         trunkLean: null, trunkFlex: null,
-        shTilt: null, hipTilt: null, earTilt: null,
-        cva: null, headOffset: null, align: null, alignDev: null,
+        shTilt: null, hipTilt: null,
         kneeAngle: null, kneeAngleRaw: null, kneeRatio: null, shinLean: null, hipDepth: null,
         elbowAngle: null, elbowAngleRaw: null, bodySag: null, wristDev: null,
         spine: null, bodyLine: null, phase: repState.phase,
@@ -599,7 +559,7 @@ function analyzePosture(lm, view, frameH) {
 
     if (!sh || !hp) return res;
 
-    const spine = buildSpine(lm, view);
+    const spine = buildSpine(lm);
     if (!spine) return res;
     res.spine = spine;
 
@@ -659,15 +619,6 @@ function analyzePosture(lm, view, frameH) {
             }
         }
 
-        // Inclinazione della testa (linea orecchie)
-        const le = lm[KP.L_EAR], re = lm[KP.R_EAR];
-        if (okp(le, C_HEAD) && okp(re, C_HEAD)) {
-            res.earTilt = smv('earTilt', tiltFromHorizontal(le, re));
-            const g = gradeLow('earTilt', res.earTilt, fr.earW, fr.earB);
-            if (g === 'bad')      push(`Testa inclinata — orecchio ${re.y > le.y ? 'destro' : 'sinistro'} più basso`, 2);
-            else if (g === 'warning') push('Testa leggermente inclinata — centra la testa', 1);
-        }
-
         // Valgo del ginocchio (squat): rapporto larghezza ginocchia / caviglie
         if (activeExercise === 'squat') {
             const lk = lm[KP.L_KNEE], rk = lm[KP.R_KNEE];
@@ -686,7 +637,6 @@ function analyzePosture(lm, view, frameH) {
     } else {
         // ══ PROFILO ═══════════════════════════════════════════════════════════
         const pr = ex.pr;
-        const nearEar   = side === 'L' ? lm[KP.L_EAR]   : lm[KP.R_EAR];
         const nearKnee  = side === 'L' ? lm[KP.L_KNEE]  : lm[KP.R_KNEE];
         const nearAnkle = side === 'L' ? lm[KP.L_ANKLE] : lm[KP.R_ANKLE];
         const nearElbow = side === 'L' ? lm[KP.L_ELBOW] : lm[KP.R_ELBOW];
@@ -695,20 +645,6 @@ function analyzePosture(lm, view, frameH) {
         // Flessione del tronco: angolo dalla verticale, firmato in avanti
         const rawFlex = tiltFromVertical(spine.hp, spine.c7) * facing;
         res.trunkFlex = smv('trunkFlex', rawFlex);
-
-        // Allineamento della colonna misurato (vedi buildSpine)
-        if (spine.alignAngle !== null) res.align = smv('align', spine.alignAngle);
-        if (spine.bendPct   !== null) res.alignDev = smv('alignDev', spine.bendPct);
-
-        // Testa: angolo cranio-vertebrale (riferimento clinico) quando il tronco
-        // è quasi verticale, altrimenti offset anteriore dell'orecchio su C7.
-        if (okp(nearEar, C_HEAD)) {
-            const fwd = (nearEar.x - spine.c7.x) * facing;
-            res.headOffset = smv('headOffset', (fwd / torso) * 100);
-            if (Math.abs(res.trunkFlex) < 25) {
-                res.cva = smv('cva', Math.atan2(spine.c7.y - nearEar.y, fwd) * RAD);
-            }
-        }
 
         if (pr.horizontal) {
             // ── PUSH-UP / PLANK ──────────────────────────────────────────────
@@ -761,23 +697,6 @@ function analyzePosture(lm, view, frameH) {
                           : `Schiena inclinata in avanti — ${Math.round(flexAbs)}° dalla verticale`,
                      g === 'bad' ? 2 : 1);
             }
-        }
-
-        // ── Testa e collo: UNA sola metrica attiva, per non segnalare due volte
-        //    lo stesso difetto. Con il tronco verticale vale l'identità
-        //    align = 90 + CVA, quindi le due misure sono la stessa cosa:
-        //     · tronco quasi verticale → CVA clinico (riferito all'orizzonte)
-        //     · tronco inclinato (squat, plank) → align − 90, cioè lo stesso
-        //       angolo misurato rispetto all'asse del tronco.
-        //    Le soglie restano sulla scala clinica del CVA in entrambi i casi.
-        if (res.cva !== null) {
-            const g = gradeHigh('cva', res.cva, pr.cvaW, pr.cvaB);
-            if (g === 'bad')      push('Testa molto avanti — rientra il mento', 2);
-            else if (g === 'warning') push('Collo protratto — allunga la nuca', 1);
-        } else if (res.align !== null) {
-            const g = gradeHigh('align', res.align, 90 + pr.cvaW, 90 + pr.cvaB);
-            if (g === 'bad')      push('Testa fuori asse col tronco — allinea la nuca', 2);
-            else if (g === 'warning') push('Collo fuori asse — allinea la testa al tronco', 1);
         }
 
         // Ginocchio (hip-knee-ankle) — angolo ora corretto (spazio pixel).
@@ -883,6 +802,7 @@ function drawSkeleton(lm, torso) {
     CTX.globalAlpha = 1;
 
     for (let i = 0; i < lm.length; i++) {
+        if (i < 5) continue;   // 0-4 = naso/occhi/orecchie: testa non disegnata
         const p = lm[i];
         if (!p || p.score < 0.10) continue;
         const col = JOINT_COL[i] || '#fff';
@@ -911,63 +831,40 @@ function drawSkeleton(lm, torso) {
     CTX.globalAlpha = 1;
 }
 
-// Colonna come curva: la Bézier quadratica passa per la deviazione misurata
-// (controllo = medio + 2×deviazione ⇒ B(0.5) = medio + deviazione).
+// Colonna come segmento retto bacino→C7 (niente testa/collo nel disegno).
 function drawSpine(spine, posture) {
-    const { hp, c7, head, torso, bendVec } = spine;
+    const { hp, c7, torso } = spine;
     const k   = clamp(torso / 170, 0.55, 2.2);
     const col = posture.status === 'bad' ? '#ff1744'
               : posture.status === 'warning' ? '#ffc107' : '#FFD700';
 
-    // Punto di controllo = medio + 2× lo scostamento desiderato, così la Bézier
-    // ci passa esattamente in mezzo (B(0.5) = medio + scostamento).
-    // Lo scostamento misurato di C7 dalla corda bacino→testa include tutto
-    // l'avanzamento della testa: come curva disegnata va smorzato, altrimenti
-    // la colonna appare un arco. Il numero mostrato nel pannello resta la
-    // misura esatta — qui si scala solo la resa grafica.
-    const BEND_DRAW = 0.45;
-    const maxBend   = torso * 0.10;
-    const bm = Math.hypot(bendVec.x, bendVec.y) * BEND_DRAW;
-    const f  = (bm > maxBend ? maxBend / bm : 1) * BEND_DRAW;
-    const cx = (hp.x + c7.x) / 2 + bendVec.x * f * 2;
-    const cy = (hp.y + c7.y) / 2 + bendVec.y * f * 2;
-
     // Alone
     CTX.beginPath();
     CTX.moveTo(hp.x, hp.y);
-    CTX.quadraticCurveTo(cx, cy, c7.x, c7.y);
+    CTX.lineTo(c7.x, c7.y);
     CTX.strokeStyle = col + '25';
     CTX.lineWidth   = 18 * k;
     CTX.lineCap     = 'round';
     CTX.stroke();
 
-    // Curva colonna
+    // Linea colonna
     CTX.beginPath();
     CTX.moveTo(hp.x, hp.y);
-    CTX.quadraticCurveTo(cx, cy, c7.x, c7.y);
+    CTX.lineTo(c7.x, c7.y);
     CTX.strokeStyle = col;
     CTX.lineWidth   = 3 * k;
     CTX.stroke();
 
-    // Vertebre lungo la curva (sacro → lombare → dorsale → C7)
+    // Vertebre lungo il segmento (sacro → lombare → dorsale → C7)
     for (let i = 0; i <= 4; i++) {
-        const t = i / 4, u = 1 - t;
-        const vx = u * u * hp.x + 2 * u * t * cx + t * t * c7.x;
-        const vy = u * u * hp.y + 2 * u * t * cy + t * t * c7.y;
+        const t = i / 4;
+        const vx = hp.x + (c7.x - hp.x) * t;
+        const vy = hp.y + (c7.y - hp.y) * t;
         const r  = (i === 0 || i === 4 ? 5 : 3.4) * k;
         CTX.beginPath(); CTX.arc(vx, vy, r, 0, Math.PI * 2);
         CTX.fillStyle = col; CTX.fill();
         CTX.beginPath(); CTX.arc(vx, vy, r * 0.4, 0, Math.PI * 2);
         CTX.fillStyle = 'rgba(0,0,0,0.6)'; CTX.fill();
-    }
-
-    // Segmento cervicale C7 → testa
-    if (head) {
-        CTX.beginPath();
-        CTX.moveTo(c7.x, c7.y); CTX.lineTo(head.x, head.y);
-        CTX.strokeStyle = col + 'aa';
-        CTX.lineWidth = 2.2 * k;
-        CTX.setLineDash([6 * k, 4 * k]); CTX.stroke(); CTX.setLineDash([]);
     }
 
     if (!posture.visible) { CTX.lineCap = 'butt'; return; }
@@ -1054,7 +951,7 @@ function labels(view, exKey) {
         lblLat.textContent = 'INCL. LAT.';
         lblFwd.textContent = 'OBLIQ. SPALLE';
         lblSpalle.textContent = 'OBLIQ. ANCHE';
-        lblExtra.textContent = exKey === 'squat' ? 'GINOCCHIA/CAVIGLIE' : 'INCL. TESTA';
+        lblExtra.textContent = exKey === 'squat' ? 'GINOCCHIA/CAVIGLIE' : '';
         return;
     }
     if (exKey === 'squat') {
@@ -1062,10 +959,10 @@ function labels(view, exKey) {
         lblSpalle.textContent = 'PROFONDITÀ'; lblExtra.textContent = 'INCL. TIBIA';
     } else if (exKey === 'pushup') {
         lblLat.textContent = 'PIANO CORPO'; lblFwd.textContent = 'GOMITO';
-        lblSpalle.textContent = 'POLSI'; lblExtra.textContent = 'COLLO';
+        lblSpalle.textContent = 'POLSI'; lblExtra.textContent = '';
     } else {
-        lblLat.textContent = 'INCL. AVANTI'; lblFwd.textContent = 'TESTA (CVA)';
-        lblSpalle.textContent = 'ALLIN. COLONNA'; lblExtra.textContent = 'COLLO';
+        lblLat.textContent = 'INCL. AVANTI'; lblFwd.textContent = '';
+        lblSpalle.textContent = ''; lblExtra.textContent = '';
     }
 }
 
@@ -1143,9 +1040,7 @@ function updateUI(posture, view, hasBody) {
                 ? setMV(vExtra, mExtra, '—', '')
                 : setMV(vExtra, mExtra, Math.round(posture.kneeRatio * 100) + '%', _grades['kneeRatio'] || '');
         } else {
-            posture.earTilt === null
-                ? setMV(vExtra, mExtra, '—', '')
-                : setMV(vExtra, mExtra, posture.earTilt.toFixed(1) + '°', _grades['earTilt'] || '');
+            setMV(vExtra, mExtra, '—', '');
         }
 
     } else if (activeExercise === 'squat') {
@@ -1186,26 +1081,13 @@ function updateUI(posture, view, hasBody) {
         posture.wristDev === null
             ? setMV(vSpalle, mSpalle, '—', '')
             : setMV(vSpalle, mSpalle, Math.round(posture.wristDev) + '%', _grades['wrist'] || '');
-        // Con il tronco orizzontale il CVA non è definito: la metrica valida è
-        // l'allineamento testa-tronco (align).
-        posture.align === null
-            ? setMV(vExtra, mExtra, '—', '')
-            : setMV(vExtra, mExtra, Math.round(posture.align - 90) + '°', _grades['align'] || '');
+        setMV(vExtra, mExtra, '—', '');
 
     } else {
         setMV(vLat, mLat, Math.round(Math.abs(posture.trunkFlex ?? 0)) + '°', _grades['flex'] || '');
-        posture.cva === null
-            ? setMV(vFwd, mFwd, '—', '')
-            : setMV(vFwd, mFwd, Math.round(posture.cva) + '°', _grades['cva'] || '');
-        // ALLIN. COLONNA: angolo bacino-C7-testa (180° = in asse). Non graduato
-        // quando il CVA è disponibile — misurano lo stesso difetto.
-        posture.align === null
-            ? setMV(vSpalle, mSpalle, '—', '')
-            : setMV(vSpalle, mSpalle, Math.round(posture.align) + '°',
-                    posture.cva === null ? (_grades['align'] || '') : '');
-        posture.headOffset === null
-            ? setMV(vExtra, mExtra, '—', '')
-            : setMV(vExtra, mExtra, Math.round(posture.headOffset) + '%', '');
+        setMV(vFwd, mFwd, '—', '');
+        setMV(vSpalle, mSpalle, '—', '');
+        setMV(vExtra, mExtra, '—', '');
     }
 
     // ── Banner + voce ────────────────────────────────────────────────────────
